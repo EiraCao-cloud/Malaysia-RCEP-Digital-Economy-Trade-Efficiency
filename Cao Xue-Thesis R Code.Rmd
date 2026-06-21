@@ -1,0 +1,520 @@
+---
+title: "Thesis R Code"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+```{r}
+library(readxl)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(skimr)
+```
+# Read original HS2-level data -----------------------------------------
+
+```{r}
+df <- read_excel <- read_excel("~/Desktop/ThesisProject/data/Preliminary data.xlsx") 
+head(df)
+```
+
+```{r}
+dim(df)
+glimpse(df)
+
+```
+
+
+
+```{r}
+names(df)
+
+```
+# EDA -----------------------------------------
+
+
+```{r}
+colSums(is.na(df))
+colMeans(is.na(df)) %>% round(3)
+
+```
+
+
+```{r}
+cat("Unique partner_code:", unique(df$partner_code), "\n")
+cat("Unique HS2_Code (first 20):", unique(df$HS2_Code)[1:20], "\n")
+cat("Years range:", range(df$Year), "\n")
+cat("Number of partners:", length(unique(df$partner_code)), "\n")
+cat("Number of HS2 codes:", length(unique(df$HS2_Code)), "\n")
+
+```
+
+
+```{r}
+skim(df)
+
+```
+
+
+```{r}
+ggplot(df, aes(x = primaryValue)) +
+  geom_histogram(bins = 60, fill = "steelblue", alpha = 0.7) +
+  scale_x_log10(labels = scales::comma) +
+  labs(title = "Distribution of primaryValue (log scale x)",
+       x = "primaryValue (log10)", y = "Frequency")
+
+df <- df %>% mutate(ln_trade = log(primaryValue + 1))
+ggplot(df, aes(x = ln_trade)) +
+  geom_histogram(bins = 60, fill = "darkgreen", alpha = 0.7) +
+  labs(title = "Distribution of ln(primaryValue+1)")
+
+```
+
+```{r}
+df %>%
+  group_by(Year) %>%
+  summarise(
+    avg_internet_partner = mean(internet_users_pct_partner, na.rm = TRUE),
+    avg_servers_partner  = mean(secure_servers_p1m_partner, na.rm = TRUE),
+    avg_GDP_partner      = mean(gdp_partner, na.rm = TRUE) / 1e9,
+    avg_trade            = mean(primaryValue, na.rm = TRUE)
+  ) %>%
+  pivot_longer(-Year, names_to = "variable", values_to = "value") %>%
+  ggplot(aes(x = Year, y = value, color = variable)) +
+  geom_line(size = 1.2) +
+  facet_wrap(~ variable, scales = "free_y", ncol = 2) +
+  labs(title = "Average indicators over time (RCEP partners)")
+
+```
+```{r}
+df %>%
+  group_by(partner_code) %>%
+  summarise(
+    sd_internet = sd(internet_users_pct_partner, na.rm = TRUE),
+    mean_internet = mean(internet_users_pct_partner, na.rm = TRUE)
+  ) %>%
+  arrange(desc(sd_internet)) %>%
+  head(10)
+
+```
+
+
+```{r}
+panel_check <- df %>%
+  count(partner_code, Year) %>%
+  pivot_wider(names_from = Year, values_from = n)
+panel_check
+
+```
+
+
+```{r}
+df_cy <- df %>%
+  group_by(Year, partner_code) %>%
+  summarise(
+    total_trade = sum(primaryValue, na.rm = TRUE),
+    gdp_partner = first(gdp_partner),
+    pop_partner = first(pop_partner),
+    internet_partner = first(internet_users_pct_partner),
+    servers_partner  = first(secure_servers_p1m_partner),
+    gdp_mys = first(gdp_mys),
+    pop_mys = first(pop_mys),
+    internet_mys = first(internet_users_pct_mys),
+    servers_mys  = first(secure_servers_p1m_mys),
+    distance = first(distance),
+    common_border = first(common_border),
+    common_language = first(common_language),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    ln_trade = log(total_trade + 1),
+    ln_gdp_partner = log(gdp_partner),
+    ln_pop_partner = log(pop_partner),
+    ln_distance = log(distance)
+  )
+
+skim(df_cy)
+head(df_cy)
+
+```
+
+
+```{r}
+ggplot(df_cy, aes(x = internet_partner, y = ln_trade)) +
+  geom_point(alpha = 0.4, color = "darkred") +
+  geom_smooth(method = "lm", se = TRUE, color = "black") +
+  labs(title = "Bilateral Trade vs. Partner Internet Penetration",
+       x = "Internet users (%)", y = "ln(total trade + 1)")
+
+ggplot(df_cy, aes(x = log(servers_partner + 1), y = ln_trade)) +
+  geom_point(alpha = 0.4, color = "navy") +
+  geom_smooth(method = "lm", se = TRUE, color = "black") +
+  labs(title = "Bilateral Trade vs. Partner Secure Servers (log)",
+       x = "log(secure servers per 1M + 1)", y = "ln(total trade + 1)")
+
+```
+
+
+```{r}
+library(plm)
+pdata <- pdata.frame(df_cy, index = c("partner_code", "Year"))
+pdim(pdata)
+table(pdata$partner_code)
+
+```
+
+
+```{r}
+df_cy %>%
+  group_by(partner_code) %>%
+  summarise(
+    avg_trade = mean(total_trade) / 1e6,
+    avg_internet = mean(internet_partner, na.rm = TRUE),
+    avg_servers  = mean(servers_partner, na.rm = TRUE),
+    distance = first(distance)
+  ) %>%
+  arrange(desc(avg_trade))
+
+```
+```{r}
+sfa_index <- sfa(
+  ln_trade ~ ln_gdp_mys + ln_gdp_partner + ln_distance + common_border + common_language |
+    digital_index,
+  data = df_cy,
+  ineffDecrease = TRUE
+)
+summary(sfa_index)
+desc_table <- data.frame(
+  Variable = c(
+    "ln_trade",
+    "ln_gdp_mys",
+    "ln_gdp_partner",
+    "ln_distance",
+    "digital_index",
+    "common_border",
+    "common_language"
+  ),
+
+  Mean = c(
+    mean(df_cy$ln_trade, na.rm = TRUE),
+    mean(df_cy$ln_gdp_mys, na.rm = TRUE),
+    mean(df_cy$ln_gdp_partner, na.rm = TRUE),
+    mean(df_cy$ln_distance, na.rm = TRUE),
+    mean(df_cy$digital_index, na.rm = TRUE),
+    mean(df_cy$common_border, na.rm = TRUE),
+    mean(df_cy$common_language, na.rm = TRUE)
+  ),
+
+  SD = c(
+    sd(df_cy$ln_trade, na.rm = TRUE),
+    sd(df_cy$ln_gdp_mys, na.rm = TRUE),
+    sd(df_cy$ln_gdp_partner, na.rm = TRUE),
+    sd(df_cy$ln_distance, na.rm = TRUE),
+    sd(df_cy$digital_index, na.rm = TRUE),
+    sd(df_cy$common_border, na.rm = TRUE),
+    sd(df_cy$common_language, na.rm = TRUE)
+  ),
+
+  Min = c(
+    min(df_cy$ln_trade, na.rm = TRUE),
+    min(df_cy$ln_gdp_mys, na.rm = TRUE),
+    min(df_cy$ln_gdp_partner, na.rm = TRUE),
+    min(df_cy$ln_distance, na.rm = TRUE),
+    min(df_cy$digital_index, na.rm = TRUE),
+    min(df_cy$common_border, na.rm = TRUE),
+    min(df_cy$common_language, na.rm = TRUE)
+  ),
+
+  Max = c(
+    max(df_cy$ln_trade, na.rm = TRUE),
+    max(df_cy$ln_gdp_mys, na.rm = TRUE),
+    max(df_cy$ln_gdp_partner, na.rm = TRUE),
+    max(df_cy$ln_distance, na.rm = TRUE),
+    max(df_cy$digital_index, na.rm = TRUE),
+    max(df_cy$common_border, na.rm = TRUE),
+    max(df_cy$common_language, na.rm = TRUE)
+  )
+)
+
+desc_table[, -1] <- round(desc_table[, -1], 3)
+###----------------------------
+
+desc_table
+# Figure 4.1 Digital Economy Trend
+
+digital_trend <- df_cy %>%
+  filter(Year <= 2023) %>%
+  group_by(Year) %>%
+  summarise(
+    digital_index =
+      mean(digital_index,
+           na.rm = TRUE)
+  )
+
+ggplot(
+  digital_trend,
+  aes(
+    x = Year,
+    y = digital_index
+  )
+) +
+  geom_line(linewidth = 1) +
+  labs(
+    x = "Year",
+    y = "Average Digital Economy Index",
+    title = "Digital Economy Development of RCEP Partner Countries (2005–2024)"
+  ) +
+  theme_minimal()
+###----------------------------
+
+library(reshape2)
+
+###----------------------------
+# Figure 4.2 Correlation Matrix
+
+corr_vars <- dplyr::select(
+  df_cy,
+  ln_trade,
+  digital_index,
+  ln_gdp_mys,
+  ln_gdp_partner,
+  ln_distance
+)
+cor_mat <- cor(
+  corr_vars,
+  use = "complete.obs"
+)
+
+cor_df <- melt(cor_mat)
+
+ggplot(
+  cor_df,
+  aes(
+    x = Var1,
+    y = Var2,
+    fill = value
+  )
+) +
+  geom_tile(color = "white") +
+  geom_text(
+    aes(label = round(value, 2)),
+    size = 4
+  ) +
+  scale_fill_gradient2(
+    low = "steelblue",
+    mid = "white",
+    high = "firebrick",
+    midpoint = 0,
+    limits = c(-1, 1)
+  ) +
+  labs(
+    title = "Correlation Matrix",
+    x = NULL,
+    y = NULL,
+    fill = "Correlation"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(
+      angle = 45,
+      hjust = 1
+    )
+  )
+###----------------------------
+```
+## Chapter 4
+
+```{r}
+library(plm)
+library(lmtest)
+library(sandwich)
+df_cy <- df_cy %>%
+  mutate(ln_servers_partner = log(servers_partner + 1))
+
+pdata <- pdata.frame(df_cy, index = c("partner_code", "Year"))
+model_fe <- plm(ln_trade ~ ln_servers_partner + ln_gdp_partner + factor(Year), 
+                data = pdata, 
+                model = "within",  
+                effect = "individual") 
+
+coeftest(model_fe, vcov = vcovHC(model_fe, type = "HC1", cluster = "group"))
+
+summary(model_fe)
+
+```
+
+
+
+
+```{r}
+median_dist <- median(df_cy$distance)
+df_cy <- df_cy %>%
+  mutate(high_info = ifelse(distance > median_dist & common_language == 0, 1, 0))
+pdata <- pdata.frame(df_cy, index = c("partner_code", "Year"))
+
+model_interact <- plm(ln_trade ~ ln_servers_partner * high_info + ln_gdp_partner + factor(Year),
+                      data = pdata, model = "within", effect = "individual")
+
+coeftest(model_interact, vcov = vcovHC(model_interact, type = "HC1", cluster = "group"))
+df_cy <- df_cy %>% group_by(partner_code) %>% arrange(Year) %>%
+  mutate(ln_servers_lag = dplyr::lag(ln_servers_partner)) %>% ungroup()
+
+pdata <- pdata.frame(df_cy, index = c("partner_code", "Year"))
+model_lag_inter <- plm(ln_trade ~ ln_servers_lag * high_info + ln_gdp_partner + factor(Year),
+                       data = pdata, model = "within", effect = "individual")
+coeftest(model_lag_inter, vcov = vcovHC(model_lag_inter, type = "HC1", cluster = "group"))
+```
+```{r}
+install.packages("fixest")
+library(fixest)
+library(dplyr)
+
+```
+
+
+```{r}
+df_cy <- df_cy %>%
+  mutate(
+    ln_servers_partner = log(servers_partner + 1),
+    ln_gdp_partner = log(gdp_partner)
+  )
+model_ppml <- fepois(total_trade ~ ln_servers_partner + ln_gdp_partner | 
+                     partner_code + Year,
+                     data = df_cy, 
+                     cluster = ~ partner_code)
+
+summary(model_ppml)
+```
+
+```{r}
+if(!require(frontier)) install.packages("frontier")
+library(frontier) 
+
+df_cy <- df_cy %>%
+  mutate(
+    ln_trade = log(total_trade + 1),
+    ln_distance = log(distance),
+    ln_gdp_mys = log(gdp_mys),
+    ln_servers_partner = log(servers_partner + 1)
+  )
+
+
+sfa_model <- sfa(
+  ln_trade ~ ln_gdp_mys + ln_gdp_partner + ln_distance + common_border + common_language | 
+    ln_servers_partner,
+  data = df_cy,
+  ineffDecrease = TRUE  
+)
+
+summary(sfa_model)
+
+```
+
+
+```{r}
+sfa_internet <- sfa(
+  ln_trade ~ ln_gdp_mys + ln_gdp_partner + ln_distance + common_border + common_language |
+    internet_partner,
+  data = df_cy,
+  ineffDecrease = TRUE
+)
+summary(sfa_internet)
+
+```
+
+
+
+## H1
+
+```{r}
+df_cy <- df_cy %>%
+  mutate(
+    income_group =
+      ifelse(
+        partner_code %in%
+          c("AUS","BRN","JPN","KOR","NZL","SGP"),
+        "High-income",
+        "Mid-low-income"
+      )
+  )
+library(frontier)
+library(dplyr)
+
+run_sfa <- function(data_subset) {
+
+  sfa(
+    ln_trade ~
+      ln_gdp_mys +
+      ln_gdp_partner +
+      ln_distance +
+      common_border +
+      common_language |
+      digital_index,
+    data = data_subset,
+    ineffDecrease = TRUE
+  )
+
+}
+
+sfa_high <- df_cy %>%
+  filter(income_group == "High-income") %>%
+  run_sfa()
+
+summary(sfa_high)
+
+sfa_midlow <- df_cy %>%
+  filter(income_group == "Mid-low-income") %>%
+  run_sfa()
+
+summary(sfa_midlow)
+
+```
+
+
+
+## H1
+```{r}
+df_product <- df %>%
+  mutate(
+    hs2_num = as.numeric(HS2_Code),
+    product_group = ifelse(hs2_num %in% c(84, 85), "Electronics", "Non_Electronics")
+  ) %>%
+  group_by(Year, partner_code, product_group) %>%
+  summarise(
+    total_trade = sum(primaryValue, na.rm = TRUE),
+    gdp_mys = first(gdp_mys),
+    gdp_partner = first(gdp_partner),
+    distance = first(distance),
+    common_border = first(common_border),
+    common_language = first(common_language),
+    internet_partner = first(internet_users_pct_partner),
+    servers_partner = first(secure_servers_p1m_partner),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    ln_trade = log(total_trade + 1),
+    ln_gdp_mys = log(gdp_mys),
+    ln_gdp_partner = log(gdp_partner),
+    ln_distance = log(distance),
+    ln_servers_partner = log(servers_partner + 1),
+    internet_s = scale(internet_partner)[,1],   
+    servers_s  = scale(ln_servers_partner)[,1],
+    digital_index = (internet_s + servers_s) / 2
+  )
+
+table(df_product$product_group)
+
+sfa_electronics <- df_product %>% filter(product_group == "Electronics") %>% run_sfa()
+cat("\n========  electronics products ========\n")
+summary(sfa_electronics)
+
+sfa_nonelec <- df_product %>% filter(product_group == "Non_Electronics") %>% run_sfa()
+cat("\n========  non-electronics products ========\n")
+summary(sfa_nonelec)
+
+```
+
+
